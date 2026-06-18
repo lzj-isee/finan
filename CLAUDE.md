@@ -60,8 +60,9 @@ uv python pin 3.12        # 固定项目 Python 版本
 ## 项目现状
 
 - 项目已 `uv init`，`finan` 已配为可编辑安装包（`uv sync` 后可直接 `import finan`）
-- 当前依赖：`playwright`（浏览器探针）、`requests`（HTTP 采集）、`tenacity`（瞬时错误重试+指数退避）、`pandas`（分析）、`plotly`（报告图表）
+- 当前依赖：`playwright`（浏览器探针）、`requests`（HTTP 采集）、`tenacity`（瞬时错误重试+指数退避）、`pandas`（分析）、`plotly`（报告图表）、`streamlit`（交互看板）
 - 已采集：上交所 ETF 总份额（`scripts/backfill_etf_volume.py`，落库 `data/finan.db`）
+- 一键入口：`uv run python scripts/serve.py`（增量更新库 + 启动 Streamlit 看板 `finan/web/app.py`）
 - 架构设计见 [`docs/architecture.md`](docs/architecture.md)
 
 ## 目录结构
@@ -73,7 +74,8 @@ finan/
 │   ├── sources/          # 数据源 HTTP 客户端：sse.py
 │   ├── etf/              # ETF 域：meta(元信息表) volume(份额)
 │   ├── analysis/         # 分析(只读查库→DataFrame)
-│   └── reports/          # 报告(静态HTML+Plotly)
+│   ├── reports/          # 报告(静态HTML+Plotly)
+│   └── web/              # 交互看板(Streamlit)：代码/关键词查份额，可调时间
 ├── scripts/              # 命令行脚本：探针 + 采集入口，每个可 uv run 独立运行
 ├── data/                 # SQLite 数据 + 生成的 HTML 报告（运行后自动生成）
 ├── docs/                 # 文档（架构、数据源、脚本用途）
