@@ -18,7 +18,7 @@
 finan/
 ├── common/                  # 公共基础设施
 │   ├── db.py               # 连接 + 通用 upsert + get_last_trade_date（多表共用）
-│   ├── http.py             # 共享 requests.Session + 重试 + UA/Referer
+│   ├── http.py             # 共享 requests.Session + tenacity 重试
 │   └── calendar.py         # 交易日历（后续：真交易日，多数据源共用）
 │
 ├── sources/                 # 按数据源分的 HTTP 客户端（薄）
@@ -27,7 +27,7 @@ finan/
 │
 ├── etf/                     # ETF 数据域
 │   ├── volume.py           # 份额：建表 + 采集编排
-│   ├── nav.py              # 净值（新）
+│   ├── nav.py              # 净值（后续）
 │   └── meta.py             # ★ code→扩位简称 单独建表 fund_meta，所有 ETF 表共用
 │
 ├── stock/                   # 个股域（后续）
@@ -36,17 +36,17 @@ finan/
 ├── analysis/                # 分析（只读查库，输出 DataFrame）
 │   └── etf.py               # 例如：净值 vs 份额 相关性
 │
-└── reports/                 # 网页汇总（消费 analysis 结果）
-    └── ...                 # 静态 HTML + Plotly
+├── reports/                 # 静态报告（消费 analysis 结果，HTML + Plotly）
+└── web/                     # 交互看板（Streamlit）
 
-scripts/
-├── collect/                 # 采集入口：backfill_etf_volume.py, backfill_etf_nav.py
-├── analyze/                 # 分析入口
-└── report/                  # 报告生成入口
+scripts/                     # 命令行入口（扁平，每个可独立运行）
+├── serve.py                # ★ 一键：更新库 + 起看板
+├── backfill_etf_volume.py  # 采集（补历史/增量）
+├── migrate_v1_to_v2.py     # 一次性表结构迁移
+└── probe_etf_api.py        # 接口探针（历史记录，日常不用）
 ```
 
-> 当前代码（`finan/sse.py` / `finan/db.py` / `finan/etf_volume.py`）是 v0，
-> 待按本结构重构（见文末"重构清单"）。
+> ETF 份额域已按此结构落地；`etf/nav`、`stock/`、`common/calendar.py` 等为后续规划。
 
 ## 关键设计决定
 
@@ -99,13 +99,14 @@ scripts/
 4. 入口：`scripts/collect/backfill_<域>_<指标>.py`。
 5. 文档：`docs/data-sources/<源-指标>.md`。
 
-## 重构清单（当前 v0 → 目标结构）
+## 重构清单（已完成）
 
-等 ETF 份额全量回溯完成后执行：
+v0 → 分层重构已落地：
 
-1. SSE 的 HTTP（Session + 重试 + UA/Referer）抽到 `common/http.py`。
-2. `etf_volume.py` 拆到 `finan/etf/volume.py`；SSE endpoint 抽到 `sources/sse.py`。
-3. 建 `fund_meta` 表，`etf_volume` 只存 code；迁移历史数据里的 name 进 `fund_meta`。
-4. `stat_date` → `trade_date` 统一。
-5. 通用 upsert / `get_last_trade_date` 收进 `common/db.py`（表名参数化）。
-6. 加依赖 `pandas`、`plotly`；建 `analysis/`、`reports/` 空骨架。
+- SSE 的 HTTP（Session + 重试）抽到 `common/http.py`；
+- `etf_volume.py` 拆到 `etf/volume.py`，SSE endpoint 抽到 `sources/sse.py`；
+- 建 `fund_meta` 表，数据表只存 code；
+- `stat_date` → `trade_date` 统一；
+- 通用 upsert / `get_last_trade_date` 收进 `common/db.py`（表名参数化）。
+
+（本节留作变更记录。）
