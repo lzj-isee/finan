@@ -6,6 +6,16 @@
 uv run python scripts/<脚本名>.py
 ```
 
+## `migrate_v1_to_v2.py` — v1→v2 表结构迁移（一次性）
+
+把旧的 `sse_etf_volume(stat_date, sec_code, sec_name, ...)` 迁到 v2 结构：
+`etf_volume(trade_date, code, etf_type, tot_vol)` + `fund_meta(code, name, ...)`。
+迁移前自动备份 `data/finan.db`，全程一个事务、失败回滚、迁移后校验行数。已迁移过则跳过。
+
+```bash
+uv run python scripts/migrate_v1_to_v2.py
+```
+
 ## `probe_etf_api.py` — ETF 规模接口探针
 
 **用途**：用无头浏览器打开 SSE ETF 规模页面，监听网络请求，抓出页面背后真正加载数据的 JSON 接口（URL、参数、返回体）。
@@ -54,17 +64,16 @@ uv run python scripts/backfill_etf_volume.py --db /path/to/finan.db
 uv run python scripts/backfill_etf_volume.py -v
 ```
 
-**数据落库**：`data/finan.db`，表 `sse_etf_volume`：
+**数据落库**：`data/finan.db`，表 `etf_volume`：
 
 | 列 | 含义 |
 |----|------|
-| `stat_date` | 统计日期 YYYY-MM-DD |
-| `sec_code` | 证券代码 |
-| `sec_name` | 基金扩位简称（页面上显示的名字） |
+| `trade_date` | 交易日 YYYY-MM-DD |
+| `code` | 证券代码 |
 | `etf_type` | 类型（单市/跨市） |
 | `tot_vol` | 总份额（万份） |
 
-主键 `(stat_date, sec_code)`。
+主键 `(trade_date, code)`。基金名称不进此表，走 `fund_meta(code, name, kind, updated_at)` 元信息表（采集时自动 upsert，跨天复用）。
 
 **首次全量追溯耗时**：约 2500+ 个交易日，对源站有礼貌的间隔，预计 20~40 分钟。日常增量通常只需补几天，秒级完成。
 

@@ -60,21 +60,23 @@ uv python pin 3.12        # 固定项目 Python 版本
 ## 项目现状
 
 - 项目已 `uv init`，`finan` 已配为可编辑安装包（`uv sync` 后可直接 `import finan`）
-- 当前依赖：`playwright`（浏览器探针）、`requests`（HTTP 采集）、`tenacity`（瞬时错误重试+指数退避）
+- 当前依赖：`playwright`（浏览器探针）、`requests`（HTTP 采集）、`tenacity`（瞬时错误重试+指数退避）、`pandas`（分析）、`plotly`（报告图表）
 - 已采集：上交所 ETF 总份额（`scripts/backfill_etf_volume.py`，落库 `data/finan.db`）
+- 架构设计见 [`docs/architecture.md`](docs/architecture.md)
 
 ## 目录结构
 
 ```
 finan/
-├── finan/          # 采集逻辑包：sse.py(接口客户端) db.py(sqlite) etf_volume.py(编排)
-├── scripts/        # 命令行脚本：探针 + 采集入口，每个可 uv run 独立运行
-├── data/           # SQLite 数据（运行后自动生成）
-├── docs/           # 文档（数据源说明、脚本用途）
-│   ├── data-sources/
-│   └── scripts/
-├── CLAUDE.md
-├── README.md
+├── finan/                # 采集/分析/报告 包
+│   ├── common/           # 公共层：http(Session+重试) db(连接+通用upsert)
+│   ├── sources/          # 数据源 HTTP 客户端：sse.py
+│   ├── etf/              # ETF 域：meta(元信息表) volume(份额)
+│   ├── analysis/         # 分析(只读查库→DataFrame)
+│   └── reports/          # 报告(静态HTML+Plotly)
+├── scripts/              # 命令行脚本：探针 + 采集入口，每个可 uv run 独立运行
+├── data/                 # SQLite 数据 + 生成的 HTML 报告（运行后自动生成）
+├── docs/                 # 文档（架构、数据源、脚本用途）
 └── pyproject.toml
 ```
 
@@ -83,6 +85,13 @@ finan/
 - **业务逻辑放 `finan/` 包**，**命令行入口放 `scripts/`**。
 - 跑脚本一律 `uv run python scripts/xxx.py`；`finan` 已可编辑安装，无需改 `sys.path`。
 - 采集脚本用标准 `logging`，`urllib3` 等噪音库压到 WARNING，终端清爽。
+
+## 数据库约定（重要）
+
+- 单库 `data/finan.db`，表名 `<域>_<指标>`：`etf_volume` / `etf_nav` / …
+- **日期列统一 `trade_date`，代码列统一 `code`**，主键 `(trade_date, code)`，方便跨表 join。
+- **名称不进数据表**：统一放 `fund_meta(code, name, kind, updated_at)`，采集时 upsert
+  （跨天复用，避免每天重复查简称）。
 
 ## 已摸清的数据源
 

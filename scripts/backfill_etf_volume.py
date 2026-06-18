@@ -1,4 +1,4 @@
-"""补全 / 增量采集 上交所 ETF 总份额，写 入 SQLite。
+"""补全 / 增量采集 上交所 ETF 总份额，写入 SQLite。
 
 用法
 ----
@@ -12,7 +12,7 @@ uv run python scripts/backfill_etf_volume.py --since 2024-01-01
 # 指定数据库路径
 uv run python scripts/backfill_etf_volume.py --db /path/to/finan.db
 
-文档见 docs/data-sources/sse-etf-volume.md。
+文档见 docs/data-sources/sse-etf-volume.md、docs/architecture.md。
 """
 
 from __future__ import annotations
@@ -22,7 +22,8 @@ import logging
 import sys
 from datetime import date
 
-from finan import db, etf_volume
+from finan.common import db as dbm
+from finan.etf import volume
 
 
 def setup_logging(verbose: bool = False) -> None:
@@ -48,8 +49,8 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="采集上交所 ETF 总份额到 SQLite。")
     p.add_argument(
         "--db",
-        default=db.DEFAULT_DB,
-        help=f"SQLite 路径（默认 {db.DEFAULT_DB}）。",
+        default=dbm.DEFAULT_DB,
+        help=f"SQLite 路径（默认 {dbm.DEFAULT_DB}）。",
     )
     p.add_argument(
         "--since",
@@ -64,18 +65,15 @@ def main() -> int:
     args = parse_args()
     setup_logging(args.verbose)
 
-    with db.connect(args.db) as conn:
-        db.init_db(conn)
-
+    with dbm.connect(args.db) as conn:
+        volume.init(conn)
         if args.since:
-            start = date.fromisoformat(args.since)
-            etf_volume.backfill(conn, start)
+            volume.backfill(conn, date.fromisoformat(args.since))
         else:
-            etf_volume.backfill_incremental(conn)
+            volume.backfill_incremental(conn)
 
-        # 跑完报个概览
-        last = db.get_last_date(conn)
-        days = db.get_date_count(conn)
+        last = dbm.get_last_trade_date(conn, volume.TABLE)
+        days = dbm.get_trade_date_count(conn, volume.TABLE)
         logging.getLogger("finan").info(
             "完成。库中最晚日期 %s，共覆盖 %d 个交易日。", last, days
         )

@@ -24,20 +24,28 @@ uv run python scripts/<脚本名>.py
 
 ```
 finan/
-├── finan/          # 采集逻辑包（sse 接口客户端 / sqlite 存储 / 编排）
-├── scripts/        # 命令行脚本（探针、采集入口，每个可独立运行）
-├── data/           # 落库数据（SQLite，运行后自动生成）
-├── docs/           # 项目文档（数据源说明、脚本用途等）
-├── CLAUDE.md       # AI 协作约定（uv 用法、项目规范）
-└── pyproject.toml  # 依赖声明
+├── finan/                # 采集/分析/报告 包
+│   ├── common/           # 公共层：http(Session+重试) db(连接+通用upsert)
+│   ├── sources/          # 数据源 HTTP 客户端：sse.py
+│   ├── etf/              # ETF 域：meta(元信息表) volume(份额)
+│   ├── analysis/         # 分析(只读查库→DataFrame)
+│   └── reports/          # 报告(静态HTML+Plotly)
+├── scripts/              # 命令行脚本（探针、采集、迁移）
+├── data/                 # SQLite 数据 + 生成的 HTML 报告
+├── docs/                 # 文档（架构、数据源、脚本用途）
+└── pyproject.toml
 ```
+
+> 架构与设计取舍见 [`docs/architecture.md`](docs/architecture.md)。
 
 ## 当前能力
 
-- **上交所 ETF 总份额**（`finan.etf_volume` + `scripts/backfill_etf_volume.py`）
+- **上交所 ETF 总份额**（`finan.etf.volume` + `scripts/backfill_etf_volume.py`）
   - 补历史：回溯到 2016-01-01；增量：从库中最晚日期的次日补到今天。
-  - 落库到 `data/finan.db`，表 `sse_etf_volume`。
+  - 落库到 `data/finan.db`，表 `etf_volume`（名称走 `fund_meta`）。
   - 详见 [`docs/data-sources/sse-etf-volume.md`](docs/data-sources/sse-etf-volume.md)。
+- **分析**（`finan.analysis.etf`）：份额时序、Top 排行，返回 `pandas.DataFrame`。
+- **报告**（`finan.reports.etf_volume`）：渲染成静态 HTML（Plotly 图表）。
 
 ## 文档
 
