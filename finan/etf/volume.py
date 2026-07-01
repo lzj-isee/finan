@@ -34,6 +34,12 @@ DEFAULT_START = date(2016, 1, 1)
 #: 每个交易日之间的休眠（秒），对源站礼貌一些，降低被风控概率。
 REQUEST_SLEEP = 0.2
 
+#: 完整性校验：当天行数低于"邻近日行数 × 此比例"视为接口返回不完整，触发重试。
+#: SSE 接口偶发返回极少量数据（连 total 字段也偏小），不校验会留下静默数据洞。
+COMPLETENESS_RATIO = 0.5
+#: 完整性校验的重试次数（不含首次拉取）。
+COMPLETENESS_RETRIES = 3
+
 #: 表名。
 TABLE = "etf_volume"
 
@@ -64,6 +70,69 @@ def _weekdays(start: date, end: date) -> Iterator[date]:
         d += timedelta(days=1)
 
 
+def _recent_count(conn: sqlite3.Connection, trade_date: str) -> int:
+    """库里早于 trade_date 的最近一个交易日的行数（完整性校验基准）。
+
+    返回 0 表示无邻近日（库空 / 首日回填），此时无法校验。
+    """
+    row = conn.execute(
+        "SELECT COUNT(*) FROM etf_volume WHERE trade_date = "
+        "(SELECT MAX(trade_date) FROM etf_volume WHERE trade_date < ?)",
+        (trade_date,),
+    ).fetchone()
+    return row[0] if row else 0
+
+
+def _fetch_with_completeness_check(
+    conn: sqlite3.Connection, trade_date: str
+) -> list[dict]:
+    """拉取某日份额，若行数显著低于邻近日则重试，仍偏少则抛错。
+
+    SSE 接口偶发返回不完整数据（``total`` 也偏小），首次拉取可能只有几行。
+    与邻近日行数对比，低于 ``COMPLETENESS_RATIO`` 则重试
+    ``COMPLETENESS_RETRIES`` 次，取行数最多的一份；仍不达标抛
+    :class:`RuntimeError` 中止——不留静默数据洞，重跑增量续上。
+
+    节假日/未更新返回空列表，不在此校验（空是正常的"无数据"）。
+    """
+    rows = sse.fetch_etf_volume(trade_date)
+    if not rows:
+        return []
+
+    baseline = _recent_count(conn, trade_date)
+    if baseline == 0:
+        # 库空 / 首日：无邻近日可比，跳过校验。
+        return rows
+
+    threshold = baseline * COMPLETENESS_RATIO
+    best = rows
+    for attempt in range(1, COMPLETENESS_RETRIES + 1):
+        if len(best) >= threshold:
+            break
+        log.warning(
+            "[%s] 行数 %d 远低于邻近日 %d（阈值 %.0f），接口疑似返回不完整，"
+            "重试 %d/%d …",
+            trade_date,
+            len(best),
+            baseline,
+            threshold,
+            attempt,
+            COMPLETENESS_RETRIES,
+        )
+        time.sleep(1)
+        candidate = sse.fetch_etf_volume(trade_date)
+        if len(candidate) > len(best):
+            best = candidate
+
+    if len(best) < threshold:
+        raise RuntimeError(
+            f"{trade_date} 行数 {len(best)} 远低于邻近日 {baseline}"
+            f"（阈值 {threshold:.0f}），重试 {COMPLETENESS_RETRIES} 次仍不完整，"
+            f"疑似接口异常；已中止避免留数据洞，稍后重跑增量即可续上。"
+        )
+    return best
+
+
 def collect_one_date(conn: sqlite3.Connection, trade_date: str) -> list[dict]:
     """采集单个交易日的 ETF 份额，补全名称并过滤缺名行。
 
@@ -73,8 +142,9 @@ def collect_one_date(conn: sqlite3.Connection, trade_date: str) -> list[dict]:
     :param conn: 已 :func:`init` 的连接。
     :param trade_date: ``YYYY-MM-DD``。
     :return: 可直接写库的行列表；非交易日返回空列表。
+    :raises RuntimeError: 接口返回行数显著偏少且重试无效（避免静默数据洞）。
     """
-    rows = sse.fetch_etf_volume(trade_date)
+    rows = _fetch_with_completeness_check(conn, trade_date)
     if not rows:
         return []
 
