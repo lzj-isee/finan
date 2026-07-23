@@ -34,11 +34,23 @@ DEFAULT_START = date(2016, 1, 1)
 #: 每个交易日之间的休眠（秒），对源站礼貌一些，降低被风控概率。
 REQUEST_SLEEP = 0.2
 
-#: 完整性校验：当天行数低于"邻近日行数 × 此比例"视为接口返回不完整，触发重试。
+#: 完整性校验：当天行数低于"基准行数 × 此比例"视为接口返回不完整，触发重试。
 #: SSE 接口偶发返回极少量数据（连 total 字段也偏小），不校验会留下静默数据洞。
 COMPLETENESS_RATIO = 0.5
-#: 完整性校验的重试次数（不含首次拉取）。
-COMPLETENESS_RETRIES = 3
+#: 完整性校验的重试次数（不含首次拉取）。取 6 而非 3：疑似软限流反爬时，
+#: 服务端冷却窗口可能几十秒到分钟级，多次重试才有机会撞上完整响应；配合
+#: 指数退避，最坏情况单日约 2 分钟后放弃（抛错中止，等下次增量重跑续上）。
+COMPLETENESS_RETRIES = 6
+#: 退避基数（秒）：第 N 次重试前睡 ``BACKOFF_BASE * 2**(N-1)``，封顶 BACKOFF_MAX。
+BACKOFF_BASE = 2.0
+#: 退避上限（秒）：避免单次等待过长。
+BACKOFF_MAX = 60.0
+#: 基准窗口：取目标日之前这么多个"有数据日期"的行数，用其最大值当基准。
+#: 用最大值而非"最近一天"，是为防级联——若最近一天本身就是空洞（行数个位数），
+#: "最近一天"基准会塌成个位数，阈值跟着塌到 1，校验形同虚设、空洞向后蔓延。
+#: 取窗口内最大值，基准稳定锚在正常水位（~860-880），单个甚至连续若干个空洞都
+#: 不会击穿阈值。窗口取 20，远大于 SSE 偶发不完整的连续天数，足够稳。
+BASELINE_WINDOW = 20
 
 #: 表名。
 TABLE = "etf_volume"
@@ -70,28 +82,40 @@ def _weekdays(start: date, end: date) -> Iterator[date]:
         d += timedelta(days=1)
 
 
-def _recent_count(conn: sqlite3.Connection, trade_date: str) -> int:
-    """库里早于 trade_date 的最近一个交易日的行数（完整性校验基准）。
+def _baseline_count(conn: sqlite3.Connection, trade_date: str) -> int:
+    """完整性校验基准：目标日之前最近 ``BASELINE_WINDOW`` 个有数据日期的行数最大值。
 
-    返回 0 表示无邻近日（库空 / 首日回填），此时无法校验。
+    返回 0 表示无历史可比（库空 / 首日回填），此时无法校验。
+
+    .. note::
+        刻意取窗口内**最大值**而非"最近一天"。SSE 偶发返回不完整数据会留下
+        只有几行的"空洞日"；若基准取最近一天，前一天是空洞时阈值会塌到个位数，
+        当天同样残缺的几行直接 PASS，空洞逐日向后蔓延（实测 2026-07-09/10/17/23
+        即如此漏放）。取窗口最大值，基准锚在正常水位（~860-880），单个甚至连续
+        若干个空洞都不会击穿阈值，校验始终有效。
     """
     row = conn.execute(
-        "SELECT COUNT(*) FROM etf_volume WHERE trade_date = "
-        "(SELECT MAX(trade_date) FROM etf_volume WHERE trade_date < ?)",
-        (trade_date,),
+        "SELECT MAX(n) FROM ("
+        "  SELECT trade_date, COUNT(*) AS n FROM etf_volume "
+        "  WHERE trade_date < ? GROUP BY trade_date "
+        "  ORDER BY trade_date DESC LIMIT ?"
+        ")",
+        (trade_date, BASELINE_WINDOW),
     ).fetchone()
-    return row[0] if row else 0
+    return row[0] if row and row[0] is not None else 0
 
 
 def _fetch_with_completeness_check(
     conn: sqlite3.Connection, trade_date: str
 ) -> list[dict]:
-    """拉取某日份额，若行数显著低于邻近日则重试，仍偏少则抛错。
+    """拉取某日份额，若行数显著低于基准则重试，仍偏少则抛错。
 
-    SSE 接口偶发返回不完整数据（``total`` 也偏小），首次拉取可能只有几行。
-    与邻近日行数对比，低于 ``COMPLETENESS_RATIO`` 则重试
-    ``COMPLETENESS_RETRIES`` 次，取行数最多的一份；仍不达标抛
-    :class:`RuntimeError` 中止——不留静默数据洞，重跑增量续上。
+    SSE 接口偶发返回不完整数据（``total`` 也偏小），首次拉取可能只有几行——
+    疑似软限流反爬（给截断的"假完整"页而非 403）。与 :func:`_baseline_count`
+    （近 ``BASELINE_WINDOW`` 个有数据日期行数的最大值）对比，低于
+    ``COMPLETENESS_RATIO`` 则重试 ``COMPLETENESS_RETRIES`` 次（指数退避），
+    取行数最多的一份；仍不达标抛 :class:`RuntimeError` 中止——不留静默数据洞，
+    等限流冷却后重跑增量续上。
 
     节假日/未更新返回空列表，不在此校验（空是正常的"无数据"）。
     """
@@ -99,9 +123,9 @@ def _fetch_with_completeness_check(
     if not rows:
         return []
 
-    baseline = _recent_count(conn, trade_date)
+    baseline = _baseline_count(conn, trade_date)
     if baseline == 0:
-        # 库空 / 首日：无邻近日可比，跳过校验。
+        # 库空 / 首日：无历史可比，跳过校验。
         return rows
 
     threshold = baseline * COMPLETENESS_RATIO
@@ -109,26 +133,32 @@ def _fetch_with_completeness_check(
     for attempt in range(1, COMPLETENESS_RETRIES + 1):
         if len(best) >= threshold:
             break
+        delay = min(BACKOFF_BASE * (2 ** (attempt - 1)), BACKOFF_MAX)
         log.warning(
-            "[%s] 行数 %d 远低于邻近日 %d（阈值 %.0f），接口疑似返回不完整，"
-            "重试 %d/%d …",
+            "[%s] 行数 %d 远低于基准 %d（阈值 %.0f，近 %d 日最大值），"
+            "接口疑似返回不完整（或软限流），%.0fs 后重试 %d/%d …",
             trade_date,
             len(best),
             baseline,
             threshold,
+            BASELINE_WINDOW,
+            delay,
             attempt,
             COMPLETENESS_RETRIES,
         )
-        time.sleep(1)
+        # 指数退避（2→4→8→16→32→60）：软限流反爬时给服务端冷却窗口，
+        # 比固定短间隔更易拿到完整数据。
+        time.sleep(delay)
         candidate = sse.fetch_etf_volume(trade_date)
         if len(candidate) > len(best):
             best = candidate
 
     if len(best) < threshold:
         raise RuntimeError(
-            f"{trade_date} 行数 {len(best)} 远低于邻近日 {baseline}"
-            f"（阈值 {threshold:.0f}），重试 {COMPLETENESS_RETRIES} 次仍不完整，"
-            f"疑似接口异常；已中止避免留数据洞，稍后重跑增量即可续上。"
+            f"{trade_date} 行数 {len(best)} 远低于基准 {baseline}"
+            f"（阈值 {threshold:.0f}，近 {BASELINE_WINDOW} 日最大值），"
+            f"重试 {COMPLETENESS_RETRIES} 次仍不完整，疑似接口异常或软限流；"
+            f"已中止避免留数据洞，稍后重跑增量即可续上。"
         )
     return best
 
